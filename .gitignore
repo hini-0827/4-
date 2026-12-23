@@ -1,0 +1,6 @@
+dl/
+dist/
+*.zip
+*.pdb
+launcher.exe
+__pycache__/
