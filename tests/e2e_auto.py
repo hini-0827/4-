@@ -46,10 +46,14 @@ def logins():
     global answered
     n = [d for k, d in ev if k == "login"]
     if len(n) > answered:
-        answered = len(n); k = {s.name: s.key for s in new}[n[-1]["site"]]
-        human(lambda c: page(c, k).locator("button:has-text('로그인'), img").first.click()); w.p_ok.click()
+        answered = len(n); ks = [{s.name: s.key for s in new}[x] for x in n[-1]["site"].split(", ")]
+        print("로그인 요청:", n[-1]["site"], "| 열린 탭:", [k for k in ks]); w.grab().save("/tmp/login.png")
+        human(lambda c: [page(c, k).locator("button:has-text('로그인'), img").first.click() for k in ks]); w.p_ok.click()
 _pump = pump
-def pump(cond, t=60): _pump(lambda: (logins(), cond())[1], t)
+shots = set()
+def shot():
+    if w.finished == 6 and "a" not in shots and w.running: shots.add("a"); w.show_time(); w.grab().save("/tmp/run.png"); print("표시:", w.time_lb.text())
+def pump(cond, t=60): _pump(lambda: (logins(), shot(), cond())[2], t)
 def human(f, _h=human):
     global pump
     p, pump = pump, _pump
@@ -62,14 +66,17 @@ def run(label):
     for r in range(w.table.rowCount()): print("  ", [w.table.item(r, c).text() for c in range(5)])
     print("   요청:", mock.LOG)
 
-w.check_all(True); run("자동 12월")
-import openpyxl
-for f in sorted((tmp / "out").rglob("*.*")):
-    if f.suffix == ".xlsx": a = openpyxl.load_workbook(f).active; print("  ", f.relative_to(tmp / "out"), "<-", a["B1"].value, a["B2"].value, a["C2"].value)
-    elif f.is_file(): print("   ??", f)
-print("msgs", msgs)
-w.site_check["nps"].setChecked(False); w.site_check["comwel"].setChecked(False); w.month.setValue(5); run("자동 5월 (기간 바꾸기, 건강보험)")
+import os
+if not os.environ.get("ONLY_FAIL"):
+    w.check_all(True); run("자동 12월")
+    import openpyxl
+    for f in sorted((tmp / "out").rglob("*.*")):
+        if f.suffix == ".xlsx": a = openpyxl.load_workbook(f).active; print("  ", f.relative_to(tmp / "out"), "<-", a["B1"].value, a["B2"].value, a["C2"].value)
+        elif f.is_file(): print("   ??", f)
+    print("msgs", msgs)
+    w.site_check["nps"].setChecked(False); w.site_check["comwel"].setChecked(False); w.month.setValue(5); run("자동 5월 (기간 바꾸기, 건강보험)")
+else: w.check_all(True); w.site_check["nps"].setChecked(False); w.site_check["comwel"].setChecked(False)
 # 화면이 전혀 다를 때: 두 곳만 해 보고 멈추고 진단 파일
-w.month.setValue(10); ui.AUTO["nhis"][0]["texts"] = ["없는단추"]; run("메뉴를 못 찾는 경우")
-print(msgs[-1]); d = next((tmp / "진단").glob("*.txt")).read_text("utf-8-sig"); print(d[:900]); print("개인정보:", any(x in d for f in mock.FIRMS for x in (f[0], f[1])))
+w.month.setValue(10); ui.AUTO["nhis"][1]["texts"] = ["없는단추"]; run("메뉴를 못 찾는 경우")
+print(msgs[-1]); d = next((tmp / "진단").glob("*.txt")).read_text("utf-8-sig"); print(d[:1800]); print("개인정보:", any(x in d for f in mock.FIRMS for x in (f[0], f[1])))
 w.grab().save("/tmp/auto.png"); w.close(); w.engine._kill_profile_browsers()

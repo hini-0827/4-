@@ -20,7 +20,7 @@ KINDS = ("nexa", "tr", "role", "li")
 
 # 글자(또는 그림 설명)가 같은 것을 찾아 번호를 붙인다. near 가 있으면 그 글자에 가까운 순서로.
 FIND_JS = r"""
-([texts, near, part]) => {
+([texts, near, part, not]) => {
   const N = (s) => (s || '').replace(/\s+/g, '');
   const seen = (e) => { const r = e.getBoundingClientRect(); const c = getComputedStyle(e);
     return r.width > 0 && r.height > 0 && c.visibility !== 'hidden' && c.display !== 'none' && !e.disabled; };
@@ -30,27 +30,35 @@ FIND_JS = r"""
     const t = (e.textContent || '').length <= 80 ? e.innerText || e.textContent : '';
     return [t, e.getAttribute('alt'), e.getAttribute('title'), e.getAttribute('aria-label')];
   };
-  document.querySelectorAll('[data-wd-auto]').forEach(e => e.removeAttribute('data-wd-auto'));
+  // 한 번 붙인 번호는 바꾸지 않는다 (다시 찾은 뒤에도 앞에서 찾은 것을 그대로 누를 수 있게)
+  window.__wdN = window.__wdN || 0;
+  const used = new Set(), no = not ? new RegExp(not) : null;
+  const top = (e) => { const r = e.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return true;
+    const h = document.elementFromPoint(x, y); return !!h && (h === e || e.contains(h) || h.contains(e)); };
   const all = [...document.querySelectorAll('*')];
   const mid = (e) => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
   let marks = [];
   if (near) marks = all.filter(e => label(e).some(t => N(t).includes(N(near)) && N(t).length < N(near).length + 12) && seen(e)).map(mid);
   const out = [];
-  let i = 0;
   texts.forEach((want, rank) => {
     const w = N(want);
     const hit = (e) => label(e).some(t => part ? N(t).includes(w) && N(t).length < w.length + 14 : N(t) === w);
     for (const e of all) {
-      if (!hit(e) || !seen(e) || [...e.children].some(c => hit(c) && seen(c)) || e.hasAttribute('data-wd-auto')) continue;
+      if (!hit(e) || !seen(e) || [...e.children].some(c => hit(c) && seen(c)) || used.has(e)) continue;
+      if (no && label(e).some(t => no.test(t || ''))) continue;
       const [x, y] = mid(e);
       let d = 0;
-      if (near) d = marks.length ? Math.min(...marks.map(m => Math.hypot(m[0] - x, m[1] - y))) : 1e6;
-      e.setAttribute('data-wd-auto', String(i));
-      out.push({i, rank, d: Math.round(d)});
-      i++;
+      if (near) {
+        d = marks.length ? Math.min(...marks.map(m => Math.hypot(m[0] - x, 2.5 * (m[1] - y)))) : 1e6;
+        if (d > 600) continue;                       // 그 이름 옆에 있는 것만 (공지사항 · 알림판의 '전체보기' 제외)
+      }
+      used.add(e);
+      if (!e.hasAttribute('data-wd-auto')) e.setAttribute('data-wd-auto', String(++window.__wdN));
+      out.push({i: e.getAttribute('data-wd-auto'), rank, d: Math.round(d), top: top(e), x: Math.round(x), y: Math.round(y)});
     }
   });
-  return out.sort((a, b) => a.rank - b.rank || a.d - b.d);
+  return out.sort((a, b) => a.rank - b.rank || b.top - a.top || a.d - b.d);
 }
 """
 
@@ -90,7 +98,9 @@ OUTLINE_JS = r"""
 () => {
   const out = [];
   const mask = (s) => (s || '').replace(/\d/g, '#').replace(/\s+/g, ' ').trim().slice(0, 40);
-  const rows = {};
+  const tail = (s) => { const p = (s || '').split('.'); return p.length > 4 ? '…' + p.slice(-3).join('.') : s || ''; };
+  const hit = (r) => { const h = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return h; };
+  const rows = {}, seenKey = new Set();
   const inRow = (e) => { for (let p = e; p && p !== document.body; p = p.parentElement)
     if (/gridrow_/.test(p.id || '') || (p.tagName === 'TR' && p.querySelectorAll('td').length > 2) || p.getAttribute('role') === 'row') return p; return null; };
   for (const e of document.querySelectorAll('a,button,input,select,img,th,label,canvas,object,iframe,[onclick],[role],[id*=btn],[id*=menu],[id*=Menu],[id*=grd],[id*=grid]')) {
@@ -100,9 +110,15 @@ OUTLINE_JS = r"""
     if (row) { const k = row.tagName + ':' + row.children.length; rows[k] = (rows[k] || 0) + 1; continue; }
     const t = e.tagName === 'INPUT' && !/button|submit|image/.test(e.type) ? '(입력칸)' : e.tagName === 'SELECT' ? '(고르는 칸)'
             : (e.children.length < 3 ? mask(e.innerText || e.value || e.alt || e.title) : '');
-    out.push(e.tagName.toLowerCase() + ' id=' + mask(e.id) + ' name=' + mask(e.getAttribute('name')) + ' [' + t + ']'
-             + ' @' + Math.round(r.left) + ',' + Math.round(r.top));
-    if (out.length > 400) break;
+    const js = (e.getAttribute('href') || e.getAttribute('onclick') || '').replace(/\d{5,}/g, '#').slice(0, 70);
+    if (!t && !js && !/^(INPUT|SELECT|IMG|IFRAME|CANVAS|OBJECT)$/.test(e.tagName)) continue;
+    const h = hit(r), on = h && (h === e || e.contains(h) || h.contains(e)) ? '' : ' 가려짐';
+    const key = t + Math.round(r.left / 12) + ',' + Math.round(r.top / 12);
+    if (t && t !== '(입력칸)' && seenKey.has(key)) continue;
+    seenKey.add(key);
+    out.push(e.tagName.toLowerCase() + ' id=' + tail(e.id).slice(-60) + ' name=' + mask(e.getAttribute('name')) + ' [' + t + ']'
+             + ' @' + Math.round(r.left) + ',' + Math.round(r.top) + on + (js ? ' → ' + js : ''));
+    if (out.length > 900) break;
   }
   return out.concat(Object.entries(rows).map(([k, n]) => '표 줄 ' + k + ' x' + n)).join('\n');
 }
@@ -111,17 +127,19 @@ OUTLINE_JS = r"""
 S = lambda do, **k: {"do": "auto", "act": do, **k}  # noqa: E731
 AUTO = {
     "nps": [
-        S("open_picker", texts=["사업장전환", "사업장 선택", "업무사업장 선택"]),
+        S("open_picker", texts=["사업장전환", "사업장 전환", "사업장 선택", "업무사업장 선택"]),
         S("client"),
-        S("menu", texts=["국민연금보험료 결정내역"], until=["처리기간", "처리결과 통지일"], doc=r"[1-9]차|결정"),
+        S("top_menu", texts=["국민연금보험료 결정내역", "연금보험료 결정내역", "보험료 결정내역", "결정내역"], word="결정내역",
+          until=["처리기간", "처리결과 통지일", "처리결과통지일"], doc=r"[1-9]차|결정"),
         S("period"),
         S("notice", doc=r"차|결정", want=["통합저장", "엑셀저장"]),
         S("save", texts=["통합저장", "엑셀저장"]),
     ],
     "nhis": [
+        S("home", texts=["위임사업장 선택(업무대행)", "위임사업장 선택", "수임사업장 선택"], home=["홈"]),
         S("open_picker", texts=["위임사업장 선택(업무대행)", "위임사업장 선택", "수임사업장 선택"]),
         S("client"),
-        S("menu", texts=["전체보기", "더보기"], near="받은문서", until=["문서내용보기", "서식명", "조회기간"]),
+        S("inbox", until=["문서내용보기", "서식명", "조회기간"], home=["홈"]),
         S("period"),
         S("notice", doc=r"고지|산출", skip=r"변동|정산|납부|유예|신청|연금|고용|산재",
           want=["파일변환", "파일저장", "엑셀저장", "출력", "인쇄"]),
@@ -139,7 +157,7 @@ AUTO = {
         S("save", texts=["파일변환", "엑셀저장", "엑셀", "저장"], then=["xlsx"], pdf=True, name="산재"),
     ],
 }
-NAMES = {"open_picker": "거래처 고르는 창 열기", "client": "거래처 고르기", "menu": "고지내역 화면 열기",
+NAMES = {"home": "첫 화면으로", "top_menu": "결정내역 화면 열기", "inbox": "받은문서 열기", "open_picker": "거래처 고르는 창 열기", "client": "거래처 고르기", "menu": "고지내역 화면 열기",
          "period": "고지월 맞추기", "notice": "이 고지월 내역 열기", "save": "파일 저장", "form": "관리번호 · 고지월 넣고 조회",
          "tab": "고용 · 산재 나누기", "report": "부과내역 열기"}
 
@@ -151,18 +169,20 @@ class AutoMixin:
         getattr(self, "_a_" + step["act"])(step, job, folder)
 
     # ---------------- 찾기 ----------------
-    def _look(self, texts, near="", part=False) -> list:
-        """보이는 것들 [(요소, 창)] — 앞에 적은 이름 먼저, 최근 창 먼저."""
+    def _look(self, texts, near="", part=False, skip="", spots=False) -> list:
+        """보이는 것들 [(요소, 창)] — 앞에 적은 이름 먼저, 최근 창 먼저, 가려지지 않은 것 먼저.
+        spots=True 면 [(요소, 창, 눌리는 자리인지, x, y)]"""
         found = []
         for pi, page in enumerate(self._pages_newest_first()):
             for frame in _frames(page):
                 try:
-                    hits = frame.evaluate(FIND_JS, [list(texts), near, part])
+                    hits = frame.evaluate(FIND_JS, [list(texts), near, part, skip])
                 except Exception:  # noqa: BLE001
                     continue
-                found += [(h["rank"], pi, h["d"], frame.locator(f'[data-wd-auto="{h["i"]}"]').first, page) for h in hits]
-        found.sort(key=lambda t: t[:3])
-        return [(e, p) for _r, _pi, _d, e, p in found]
+                found += [((h["rank"], pi, not h["top"], h["d"]), frame.locator(f'[data-wd-auto="{h["i"]}"]').first, page,
+                           h["top"], h["x"], h["y"]) for h in hits]
+        found.sort(key=lambda t: t[0])
+        return [t[1:] for t in found] if spots else [t[1:3] for t in found]
 
     def _wait_look(self, texts, secs, **k) -> list:
         end = time.monotonic() + secs
@@ -176,7 +196,17 @@ class AutoMixin:
     def _secs(self, n: float) -> float:
         return min(n, self.step_timeout_ms / 1000)
 
+    def _note(self, text: str) -> None:
+        """진단 파일에 남길 발자취."""
+        self._trace.append(text)
+
     def _press(self, el, dbl: bool = False) -> None:
+        try:
+            b = el.bounding_box(timeout=1500) or {}
+            t = el.evaluate("(e) => (e.innerText || e.value || e.alt || e.title || '').trim().slice(0, 30)")
+            self._note(f"{'두 번 ' if dbl else ''}누름 [{t}] @{round(b.get('x', 0))},{round(b.get('y', 0))}")
+        except Exception:  # noqa: BLE001
+            self._note("누름 [?]")
         try:
             el.dblclick(timeout=5000) if dbl else el.click(timeout=5000)
         except Exception:  # noqa: BLE001
@@ -245,6 +275,9 @@ class AutoMixin:
                       while (w.nextNode()) { const p = w.currentNode.parentElement;
                         if (p && p.offsetWidth && !p.closest('[id*=gridrow_],[role=row],option,script,style') &&
                             !(p.closest('tr') && p.closest('table').rows.length > 3)) o.push(w.currentNode.data); }
+                      for (const e of document.querySelectorAll('input'))
+                        if (e.offsetWidth && !/password|button|submit|image|checkbox|radio/.test(e.type) &&
+                            !e.closest('[id*=gridrow_]')) o.push(e.value);     // 국민연금은 머리글의 사업장명이 입력칸
                       return o.join('\n'); }"""))
                 except Exception:  # noqa: BLE001
                     continue
@@ -255,7 +288,8 @@ class AutoMixin:
         return lambda t: recipes.row_matches(t, ["client"], job.values)
 
     def _a_open_picker(self, step, job, folder) -> None:
-        if self._until(self._picker_open, 2):
+        live = [x for x in self._look(step["texts"][:2], spots=True) if x[2]]
+        if not live and self._until(self._picker_open, 2):
             return                                          # 로그인하자마자 고르는 창이 떠 있는 경우
         f = self._wait_look(step["texts"], self._secs(12)) or self._look(step["texts"], part=True)
         if not f:
@@ -368,7 +402,7 @@ class AutoMixin:
                     return "no"
                 self._press(f[0][0])
                 return "ok"
-        f = [x for w in words for x in self._look([w])]      # 동그라미(라디오)로 고르는 경우
+        f = self._look(words)                                # 동그라미(라디오)로 고르는 경우
         for el, _p in f:
             try:
                 if el.evaluate("""(e) => { const l = e.closest('label') || e; const p = l.previousElementSibling;
@@ -461,6 +495,112 @@ class AutoMixin:
         return []
 
     # ---------------- 고지내역 화면 ----------------
+    def _a_home(self, step, job, folder) -> None:
+        """거래처 고르는 단추가 있는 첫 화면에서 시작한다 (앞 거래처 때 다른 화면으로 갔을 수 있음)."""
+        if self._picker_open() or self._look(step["texts"]) or self._look(step["texts"], part=True):
+            return
+        self._go_home(step["home"])
+        self._wait_look(step["texts"], self._secs(10), part=True)
+
+    def _go_home(self, names) -> None:
+        f = self._look(names)
+        if f:
+            self._press(f[0][0])
+            self._pump(1500)
+
+    def _a_top_menu(self, step, job, folder) -> None:
+        """마우스를 올리면 펼쳐지는 상단 메뉴: 위 메뉴에 올려 펼친 뒤 아래 메뉴를 누른다. 안 되면 메뉴검색."""
+        skip = r"안내|공지|발송|신청|예상"
+
+        def there() -> bool:
+            if self._look(step["until"], part=True):
+                return True
+            return bool(self._rows(lambda t: recipes.any_period(t) and re.search(step["doc"], t) and not NOT_NOTICE.search(t)))
+
+        def find():
+            f = [x for x in self._look(step["texts"], skip=skip, spots=True)]
+            return f or [x for x in self._look([step["word"]], part=True, skip=skip, spots=True)]
+        for how in ("menu", "search"):
+            if how == "search" and not self._menu_search(step["word"]):
+                break
+            pressed: set = set()
+            end = time.monotonic() + self._secs(25)
+            while time.monotonic() < end:
+                todo = [x for x in find() if (round(x[3] / 12), round(x[4] / 12)) not in pressed]
+                if not todo:
+                    if pressed or time.monotonic() > end - self._secs(25) + self._secs(8):
+                        break
+                    self._pump(400)
+                    continue
+                # 펼쳐진 아래쪽 항목이 눌리는 상태면 그것부터, 아니면 맨 위 메뉴부터
+                live = [x for x in todo if x[2]] or todo
+                el, _p, _top, x, y = max(live, key=lambda t: t[4]) if pressed else min(live, key=lambda t: t[4])
+                pressed.add((round(x / 12), round(y / 12)))
+                try:
+                    el.hover(timeout=2500, force=True)       # 올려서 펼치기
+                except Exception:  # noqa: BLE001
+                    pass
+                self._pump(700)
+                below = [t for t in find() if t[2] and t[4] > y + 12 and (round(t[3] / 12), round(t[4] / 12)) not in pressed]
+                if below:
+                    el, _p, _top, x, y = min(below, key=lambda t: abs(t[3] - x) + abs(t[4] - y))
+                    pressed.add((round(x / 12), round(y / 12)))
+                self._press(el)
+                if self._until(there, 6):
+                    self._pump(500)
+                    return
+        raise StepError("상단 메뉴에서 '국민연금보험료 결정내역'을 열지 못했습니다")
+
+    def _menu_search(self, word: str) -> bool:
+        """화면 위의 '메뉴검색' 칸으로 메뉴 찾기."""
+        mark = self._look(["메뉴검색", "메뉴 검색"])
+        if not mark:
+            return False
+        m = self._box(mark[0][0])
+        best = None
+        for x in self._inputs():
+            b = self._box(x[0])
+            if b and m and abs(b[1] - m[1]) < 25 and 0 < b[0] - m[0] < 350 and (best is None or b[0] < best[0]):
+                best = (b[0], x[0])
+        if best is None or not self._type_soft(best[1], word):
+            return False
+        self._note(f"메뉴검색 [{word}]")
+        try:
+            best[1].press("Enter", timeout=3000)
+        except Exception:  # noqa: BLE001
+            pass
+        self._pump(1500)
+        return True
+
+    def _a_inbox(self, step, job, folder) -> None:
+        """건강보험 첫 화면의 받은문서 → 전체보기. 그림 단추 이름이 다를 수 있어 가까운 것부터 차례로 해 본다."""
+        base = set(id(p) for p in self._pages_newest_first())
+
+        def there() -> bool:
+            return bool(self._look(step["until"], part=True))
+        ways = [
+            dict(texts=["받은문서 전체보기", "받은문서전체보기", "받은문서 더보기", "받은문서 목록"], part=False),
+            dict(texts=["전체보기", "더보기", "more"], near="받은문서"),
+            dict(texts=["받은문서", "받은 문서", "받은문서함"], part=False),
+            dict(texts=["보험료 고지내역서", "보험료고지내역서"], part=False),
+        ]
+        for w in ways:
+            f = self._wait_look(w["texts"], self._secs(6 if w is ways[0] else 1.5),
+                                **{k: v for k, v in w.items() if k != "texts"})
+            for el, _p in f[:2]:
+                self._press(el)
+                if self._until(there, 7):
+                    return
+                for p in self._pages_newest_first():          # 다른 창이 열렸으면 닫고 다음 방법
+                    if id(p) not in base:
+                        try:
+                            p.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                if not self._look(["보험료 고지내역서", "위임사업장 선택(업무대행)", "위임사업장 선택"]):
+                    self._go_home(step["home"])
+        raise StepError("첫 화면에서 '받은문서' 전체보기를 열지 못했습니다")
+
     def _a_menu(self, step, job, folder) -> None:
         part = step.get("part", False)
 
@@ -615,7 +755,12 @@ class AutoMixin:
                     out.append("--- 틀 ---\n" + frame.evaluate(OUTLINE_JS))
                 except Exception:  # noqa: BLE001
                     continue
-        text = "\n".join(out)
+        return self.hide("\n".join(out), names)
+
+    @staticmethod
+    def hide(text: str, names: list[str]) -> str:
+        """로그인 세션 값과 목록에 있는 상호를 지운다."""
+        text = re.sub(r"(?i)(\w*session\w*|\w*token\w*)\s*[=:]\s*[^&'\"?\s)]+", r"\1=(지움)", text)
         for n in sorted(filter(None, names), key=len, reverse=True):
             text = text.replace(n, "○○")
             p = re.sub(r"\(주\)|㈜|주식회사", "", n).strip()

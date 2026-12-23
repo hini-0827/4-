@@ -38,6 +38,9 @@ class NoticeEngine(AutoMixin, Engine):
         self._reason = ""
         self._soft = False                    # 고지내역이 없는 것처럼 사이트 문제가 아닌 실패
         self._hashes: dict[str, str] = {}
+        self._trace: list[str] = []
+        self._diag = self.diag_dir / "진단.txt"
+        self._ready: set[str] = set()         # 이번에 로그인을 마친 공단
 
     # ---------------- 창 고르기: 지금 사이트의 창만 ----------------
     def _host(self, page) -> str:
@@ -131,11 +134,59 @@ class NoticeEngine(AutoMixin, Engine):
             pass
         return p
 
+    def _signed_in(self) -> bool:
+        """지금 사이트를 바로 쓸 수 있는지. 로그인을 마쳤다고 한 곳은 첫 화면의 로그인 단추가 다시 보일 때만 아니라고 본다."""
+        if self._login_state() == "in" or self._picker_open():
+            return True
+        return self._site.key in self._ready and not self._at_login()
+
+    def _login_all(self, keys: list[str]) -> bool:
+        """시작할 때 공단 창을 모두 열어 두고 한 번에 로그인하게 한다. False = 중지."""
+        self._ready = set()
+        self._ensure_browser()
+        left = []
+        for k in keys:
+            self._site = self.sites[k]
+            self._open_site()
+            if not self._signed_in():
+                left.append(k)
+        again = False
+        while left:
+            self._site = self.sites[left[0]]
+            self._site_page().bring_to_front() if self._site_page() else None
+            _drain(self._answers)
+            self._emit("login", site=", ".join(self.sites[k].name for k in left), count=len(left), again=again)
+            self._disconnect()
+            d = ""
+            while d not in ("retry", "next", "stop"):
+                if self._stop.is_set():
+                    return False
+                try:
+                    d = self._answers.get(timeout=0.3)
+                except B.queue.Empty:
+                    continue
+            if d == "stop":
+                return False
+            self._ensure_browser()
+            still = []
+            for k in left:
+                self._site = self.sites[k]
+                self._open_site()
+                self._pump(1200)
+                if d != "next" and self._at_login() and not self._picker_open():
+                    still.append(k)
+                else:
+                    self._ready.add(k)
+            left, again = still, True
+        self._ready |= set(keys)
+        self._emit("login_ok", site="")
+        return True
+
     def _login(self, force: bool = False) -> bool:
         """로그인될 때까지 기다린다. 이미 열린 화면은 새로 고치지 않는다(로그인이 풀릴 수 있음). False = 중지."""
         self._open_site()
         again = False
-        while force or not (self._login_state() == "in" or self._picker_open()):
+        while force or not self._signed_in():
             force = False
             _drain(self._answers)
             self._emit("login", site=self._site.name, again=again)
@@ -168,7 +219,10 @@ class NoticeEngine(AutoMixin, Engine):
         stopped = False
         self._hashes = {}
         try:
-            for key in dict.fromkeys(j.site for j in jobs):
+            keys = list(dict.fromkeys(j.site for j in jobs))
+            if not self._login_all(keys):
+                stopped, keys = True, []
+            for key in keys:
                 self._site = self.sites[key]
                 self._ensure_browser()
                 if not self._login():
@@ -193,6 +247,7 @@ class NoticeEngine(AutoMixin, Engine):
             if self._stop.is_set():
                 return False
             job.files, job.warn = [], []
+            self._trace = []
             self._reason, self._soft, self._last_alert = "", False, ""
             self._emit("item", id=job.id, status="진행 중", detail="", files=[])
             status, detail = "완료", ""
@@ -220,9 +275,9 @@ class NoticeEngine(AutoMixin, Engine):
             if self._ctx is None:
                 return False
             good += status in ("완료", "확인 필요", "내역 없음")
+            if job.auto and status == "실패" and not self._soft and not good:
+                self._write_diag(job, detail, first=not fails)
             stuck = job.auto and status == "실패" and not self._soft and not good and (fails or i + 1 == len(jobs))
-            if stuck:
-                self._write_diag(job, detail)
             self._close_popups()
             if stuck:                              # 자동으로 한 곳도 안 되면 나머지를 헛돌지 않고 다음 공단으로
                 self._emit("auto_fail", site=job.site, detail=detail, path=str(self._diag))
@@ -237,14 +292,17 @@ class NoticeEngine(AutoMixin, Engine):
                 fails = 0
         return True
 
-    def _write_diag(self, job, detail: str) -> None:
+    def _write_diag(self, job, detail: str, first: bool = True) -> None:
         self._diag = self.diag_dir / f"진단_{self._site.name.replace('·', '')}.txt"
         try:
             self.diag_dir.mkdir(parents=True, exist_ok=True)
-            head = f"{self._site.name} / 멈춘 이유: {recipes.re.sub(r'[0-9]', '#', detail)}\n"
-            for n in self.names:
-                head = head.replace(n, "○○")
-            self._diag.write_text(head + self.outline(self.names), encoding="utf-8-sig")
+            from . import APP_VERSION
+            steps = "\n".join(f"  {i}. {t}" for i, t in enumerate(self._trace, 1))
+            head = recipes.re.sub(r"[0-9]", "#", f"{self._site.name} / 멈춘 이유: {detail}")
+            head += f"\n버전 {APP_VERSION}\n지나온 순서\n" + recipes.re.sub(r"\[[^\]]*\]", lambda m: recipes.re.sub(r"[0-9]", "#", m.group(0)), steps) + "\n"
+            head = self.hide(head, self.names)
+            old = "" if first or not self._diag.exists() else self._diag.read_text(encoding="utf-8-sig") + "\n\n######## 두 번째 거래처 ########\n"
+            self._diag.write_text(old + head + self.outline(self.names), encoding="utf-8-sig")
         except Exception as e:  # noqa: BLE001
             self._log(f"진단 파일을 만들지 못했습니다: {_friendly(e)}")
 

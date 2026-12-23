@@ -66,9 +66,10 @@ if(!sessionStorage.in) Q('top').innerHTML='사업장 관리번호 <input> <butto
 
 NHIS_A = """<meta charset=utf-8><body><div id=a></div><script>
 const F=%s; let cur=null;
+function notice(){a.innerHTML='<img alt="로그아웃" width=40 height=20><img alt="홈" width=40 height=20 onclick="draw()"><h3>공지사항</h3>'}
 function draw(){a.innerHTML=sessionStorage.in?`<img alt="로그아웃" width=40 height=20><b id=h>${cur?cur[0]:'사무소'}</b> <a href="#" id=p>위임사업장 선택(업무대행)</a>
- <input title="서식검색"><div style="display:flex;gap:500px"><div><b>알림판</b> <img alt="전체보기" width=50 height=20 onclick="document.title='wrong'"></div>
- <div><b>받은문서</b> <img alt="전체보기" width=50 height=20 onclick="if(cur)window.open('/docs?no='+cur[1])"></div></div><div id=pop></div>`
+ <input title="서식검색"><div style="display:flex;gap:500px"><div><b>알림판</b> <img alt="전체보기" width=50 height=20 onclick="notice()"><img alt="더보기" width=50 height=20 onclick="notice()"></div>
+ <div><img alt="받은문서" width=60 height=20> <img alt="전체보기" width=50 height=20 onclick="if(cur)window.open('/docs?no='+cur[1])"></div></div><div id=pop></div>`
  :'<img alt="공동인증서 로그인" width=40 height=20 onclick="sessionStorage.in=1;draw()">';
  if(window.p) p.onclick=()=>{pop.innerHTML='<select id=by><option>사업장명</option><option>사업장관리번호</option></select> <input id=kw> <button id=go>조회</button><div id=ls></div>';go.onclick=()=>{ls.innerHTML='<table><tr><th>사업장</th><th>번호</th></tr>'+F.filter(f=>kw.value&&f[by.selectedIndex].includes(kw.value)).map((f,i)=>`<tr data-i=${i}><td>${f[0]}</td><td>${f[1]}</td></tr>`).join('')+'</table>';
  pop.querySelectorAll('tr[data-i]').forEach(r=>r.onclick=()=>{cur=F.find(f=>f[1]==r.cells[1].innerText);setTimeout(draw,300)})}}} draw();
@@ -116,7 +117,12 @@ class H(http.server.BaseHTTPRequestHandler):
         elif u.path == "/n":
             body = (NHIS2 % (names[q["no"]], "".join(f'<option value={m}>{m:02d}월</option>' for m in range(1, 13)), q["no"])).encode()
         elif self.kind == "npsB":     # 로그인 직후 사업장 고르는 창(로그아웃 글자 없음, 조회 전 빈 표, combo 조건) + 공지사항 줄
-            h = nps_stale(NPS).replace("top_();\n</script>", NPSB + "\n</script>")
+            h = nps_stale(NPS)
+            h = h.replace("<b>${cur?cur[0]+' '+cur[1]:'업무대행사무소'}</b>", "<input readonly value=\"${cur?cur[0]:''}\"><input readonly value=\"${cur?cur[1]:''}\">")
+            h = h.replace('<div id="mainframe.top.menu" style="display:inline-block;border:1px solid">국민연금보험료 결정내역</div>', """
+<div style="position:relative;display:inline-block;width:180px" onmouseenter="Q('dd').style.height='70px'" onmouseleave="Q('dd').style.height='0'"><div>국민연금보험료 결정내역</div>
+<div id=dd style="position:absolute;top:20px;left:0;height:0;overflow:hidden;background:#fff;width:200px;z-index:5"><div style="padding:6px" id="mainframe.top.menu">국민연금보험료 결정내역</div><div>결정내역 조회신청(업무대행)</div></div></div>""")
+            h = h.replace("top_();\n</script>", NPSB + "\n</script>")
             body = (h % (json.dumps(FIRMS), json.dumps(list(NO_NOTICE)))).encode()
         elif self.kind == "npsA":
             body = (nps_stale(NPS) % (json.dumps(FIRMS), json.dumps(list(NO_NOTICE)))).encode()

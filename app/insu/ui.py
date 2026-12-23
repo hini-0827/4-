@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from datetime import date
 from pathlib import Path
 
@@ -63,6 +64,15 @@ def apply_font(family: str, px: int) -> None:
     f.setPixelSize(px)
     app.setFont(f)
     app.setStyleSheet(css(px))
+
+
+def secs_text(s: float) -> str:
+    s = int(round(s))
+    if s < 60:
+        return f"{s}초"
+    if s < 3600:
+        return f"{s // 60}분 {s % 60:02d}초"
+    return f"{s // 3600}시간 {s % 3600 // 60:02d}분"
 
 
 def lab(text: str, name: str = "") -> QLabel:
@@ -412,7 +422,16 @@ class Main(QMainWindow):
         self.bar.setFixedHeight(6)
         self.bar.setTextVisible(False)
         self.bar.hide()
+        self.time_lb = lab("", "h")
+        self.time_lb.hide()
+        v.addWidget(self.time_lb)
         v.addWidget(self.bar)
+        self.tick = QTimer(self)
+        self.tick.setInterval(1000)
+        self.tick.timeout.connect(self.show_time)
+        self.running: tuple[int, float] | None = None      # (작업, 시작한 때)
+        self.spent = 0.0                                   # 끝난 건에 쓴 시간 (로그인 기다린 시간은 뺌)
+        self.took: dict[str, list[float]] = {}
         self.log = lab("", "sub")
         self.log.setWordWrap(True)
         v.addWidget(self.log)
@@ -569,7 +588,8 @@ class Main(QMainWindow):
 
     def status_item(self, st: dict) -> QTableWidgetItem:
         s, detail = st.get("status", ""), st.get("detail", "")
-        it = QTableWidgetItem(s + (f" · {detail}" if detail and s != "완료" else "") if s else "–")
+        more = detail if s != "완료" else (secs_text(st["secs"]) if st.get("secs") else "")
+        it = QTableWidgetItem(s + (f" · {more}" if more else "") if s else "–")
         it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
         it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         it.setForeground(QColor(COLORS.get(s, "#BBAEB5")))
@@ -839,6 +859,7 @@ class Main(QMainWindow):
             return
         self.jobs = {j.id: j for j in jobs}
         self.finished = 0
+        self.done_ids: set[int] = set()
         self.tally: dict[str, int] = {}
         self.busy = True
         self.bar.setRange(0, len(jobs))
@@ -846,10 +867,36 @@ class Main(QMainWindow):
         self.bar.show()
         self.sync()
         self.log.setText(f"{len(jobs)}건을 받습니다." + (f" 이미 받은 {skipped}건은 건너뜁니다." if skipped else ""))
+        self.running, self.spent, self.took = None, 0.0, {}
+        self.time_lb.setText(f"0 / {len(jobs)}건 · 로그인 기다리는 중")
+        self.time_lb.show()
+        self.tick.start()
         self.engine.known = [c["no"] for c in self.store.clients]
         self.engine.names = [c["name"] for c in self.store.clients]
         self.auto_failed: list[dict] = []
         self.engine.run(jobs, Path(self.root_edit.text()))
+
+    def show_time(self) -> None:
+        """전체 진행 · 경과 · 남은 시간, 지금 받는 칸의 시간."""
+        if not self.busy or not self.jobs:
+            return
+        now = time.monotonic() - self.running[1] if self.running else 0.0
+        text = f"{self.finished} / {len(self.jobs)}건 · 경과 {secs_text(self.spent + now)}"
+        done = [t for ts in self.took.values() for t in ts]
+        if len(done) >= 2 and self.finished < len(self.jobs):
+            avg = sum(done) / len(done)
+            rest = [j for j in self.jobs.values() if j.id not in self.done_ids]
+            left = sum(sum(ts) / len(ts) if (ts := self.took.get(j.site)) else avg for j in rest) - now
+            text += f" · 남은 시간 약 {secs_text(max(left, 1))}"
+        self.time_lb.setText(text)
+        if self.running:
+            j = self.jobs[self.running[0]]
+            r = self.row_of(j.values["관리번호"])
+            if r >= 0:
+                it = self.table.item(r, C_SITE + [s.key for s in SITES].index(j.site))
+                self.loading = True
+                it.setText(f"진행 중 · {secs_text(now)}")
+                self.loading = False
 
     def stop(self) -> None:
         self.engine.stop()
@@ -865,7 +912,9 @@ class Main(QMainWindow):
             self.log.setText(d.get("text", ""))
         elif kind == "login":
             again = "아직 로그인된 화면이 아닙니다. " if d.get("again") else ""
-            self.show_panel(f"{again}<b>{d.get('site')}</b> 창에서 사무소 인증서로 로그인한 뒤 [로그인 완료]를 눌러 주세요. "
+            many = d.get("count", 1) > 1
+            how = "창을 모두 열어 두었습니다. 탭을 옮겨 가며 <b>모두</b> 로그인한 뒤" if many else "창에서 사무소 인증서로 로그인한 뒤"
+            self.show_panel(f"{again}<b>{d.get('site')}</b> {how} [로그인 완료]를 눌러 주세요. "
                             "비밀번호는 저장하지 않습니다.", self.p_ok, self.p_next, self.p_stop)
         elif kind == "login_ok":
             self.panel.hide()
@@ -899,16 +948,21 @@ class Main(QMainWindow):
             self.log.setText("순서 등록을 취소했습니다.")
         elif kind == "error":
             self.busy = False
+            self.tick.stop()
+            self.time_lb.hide()
             self.bar.hide()
             self.end_record()
             QMessageBox.warning(self, APP_NAME, d.get("text", ""))
         elif kind == "done":
             self.busy = False
+            self.tick.stop()
+            self.time_lb.hide()
             self.panel.hide()
             self.bar.hide()
             self.sync()
             parts = " · ".join(f"{k} {n}건" for k, n in self.tally.items())
-            self.log.setText(("중지했습니다. " if d.get("stopped") else "끝났습니다. ") + parts)
+            self.log.setText(("중지했습니다. " if d.get("stopped") else "끝났습니다. ") + parts
+                             + (f" · 걸린 시간 {secs_text(self.spent)}" if self.spent else ""))
             QApplication.alert(self)
             if self.auto_failed:
                 rows = "\n".join(f"· {BY_KEY[x['site']].name}: {x['detail']}" for x in self.auto_failed)
@@ -923,11 +977,22 @@ class Main(QMainWindow):
             return
         st = {"status": d["status"], "detail": d.get("detail", ""), "files": d.get("files") or []}
         no = j.values["관리번호"]
+        if d["status"] == "진행 중":
+            self.running = (j.id, time.monotonic())
+        elif self.running and self.running[0] == j.id:
+            t = time.monotonic() - self.running[1]
+            self.running = None
+            self.spent += t
+            st["secs"] = round(t, 1)
+            if d["status"] != "중지됨":
+                self.took.setdefault(j.site, []).append(t)
         if d["status"] != "진행 중":
+            self.done_ids.add(j.id)
             self.finished += 1
             self.bar.setValue(self.finished)
             self.tally[d["status"]] = self.tally.get(d["status"], 0) + 1
             self.store.set_status(self.ym, no, j.site, st)
+        self.show_time()
         r = self.row_of(no)
         if r >= 0:
             self.loading = True
