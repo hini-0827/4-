@@ -516,7 +516,7 @@ class Main(QMainWindow):
         elif len(self.checked()) == 1:
             c = self.checked()[0]
         if c is None:
-            QMessageBox.information(self, "순서 등록", "표에서 거래처 한 줄을 눌러 고른 뒤 [순서 등록]을 눌러 주세요.\n"
+            QMessageBox.information(self, "순서 등록", "표에서 거래처 한 줄을 눌러 고른 뒤 [직접 등록]을 눌러 주세요.\n"
                                                     f"그 거래처의 {self.ym} 고지내역을 직접 받아 보면 순서를 기억합니다.")
             return
         self.rec = {"site": key, "client": c}
