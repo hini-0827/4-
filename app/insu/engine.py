@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 from . import base_engine as B
 from . import inspect_file, js, recipes
 from .base_engine import Engine, Job, StepError, _drain, _friendly, _frames, _SkipJob, _StopAll
+from .auto import AutoMixin
 from .sites import BY_KEY, SITES
 
 # 이런 말이 든 확인 창은 자동으로 [취소] (신고 · 전송 같은 일이 저절로 되지 않게)
@@ -20,15 +21,18 @@ MAX_FAILS = 3
 @dataclass
 class NoticeJob(Job):
     site: str = ""
+    auto: bool = False                    # 등록한 순서 없이 스스로 찾아 받기
     warn: list[str] = field(default_factory=list)
 
 
-class NoticeEngine(Engine):
+class NoticeEngine(AutoMixin, Engine):
     def __init__(self, *a, sites=None, **k):
         super().__init__(*a, **k)
         self.sites = {s.key: s for s in (sites or SITES)}
         self.auto_skip = True
         self.known: list[str] = []            # 목록에 있는 모든 관리번호 (남의 자료인지 볼 때)
+        self.diag_dir = self.profile_dir.parent / "진단"
+        self.names: list[str] = []
         self._site = None
         self._base_pages: list = []
         self._reason = ""
@@ -179,7 +183,7 @@ class NoticeEngine(Engine):
             self._state()
 
     def _run_site(self, jobs: list, folder: Path) -> bool:
-        fails = 0
+        fails = good = 0
         i = 0
         while i < len(jobs):
             job = jobs[i]
@@ -212,7 +216,14 @@ class NoticeEngine(Engine):
             self._emit("item", id=job.id, status=status, detail=detail, files=list(job.files))
             if self._ctx is None:
                 return False
+            good += status in ("완료", "확인 필요", "내역 없음")
+            stuck = job.auto and status == "실패" and not self._soft and not good and (fails or i + 1 == len(jobs))
+            if stuck:
+                self._write_diag(job, detail)
             self._close_popups()
+            if stuck:                              # 자동으로 한 곳도 안 되면 나머지를 헛돌지 않고 다음 공단으로
+                self._emit("auto_fail", site=job.site, detail=detail, path=str(self._diag))
+                return True
             i += 1
             fails = fails + 1 if status == "실패" and not self._soft else 0
             if fails >= MAX_FAILS and i < len(jobs):
@@ -223,6 +234,17 @@ class NoticeEngine(Engine):
                 fails = 0
         return True
 
+    def _write_diag(self, job, detail: str) -> None:
+        self._diag = self.diag_dir / f"진단_{self._site.name.replace('·', '')}.txt"
+        try:
+            self.diag_dir.mkdir(parents=True, exist_ok=True)
+            head = f"{self._site.name} / 멈춘 이유: {recipes.re.sub(r'[0-9]', '#', detail)}\n"
+            for n in self.names:
+                head = head.replace(n, "○○")
+            self._diag.write_text(head + self.outline(self.names), encoding="utf-8-sig")
+        except Exception as e:  # noqa: BLE001
+            self._log(f"진단 파일을 만들지 못했습니다: {_friendly(e)}")
+
     def _ask(self, job, index: int, text: str, pause: bool = False) -> str:
         self._reason = text
         if self.auto_skip and not pause:
@@ -232,6 +254,9 @@ class NoticeEngine(Engine):
     # ---------------- 단계 ----------------
     def _do(self, step: dict, job, folder: Path) -> None:
         do = step.get("do")
+        if do == "auto":
+            self._auto(step, job, folder)
+            return
         if step.get("download") or do == "save_pdf":
             self._check_screen(job)
         if do == "click" and step.get("needs"):

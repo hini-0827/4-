@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDial
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import APP_NAME, APP_VERSION, clients as K, files, recipes
+from .auto import AUTO
 from .engine import NoticeEngine, NoticeJob
 from .sites import BY_KEY, SITES
 
@@ -178,8 +179,8 @@ class Main(QMainWindow):
             f.setBold(True)
             c.setFont(f)
             st = lab("", "sub")
-            b = btn("순서 등록", lambda s=s: self.start_record(s.key),
-                    tip="처음 한 번, 거래처 하나로 직접 받아 보면 그 순서를 기억해 나머지 거래처에 반복합니다.")
+            b = btn("직접 등록", lambda s=s: self.site_button(s.key),
+                    tip="자동으로 안 될 때만 쓰세요. 거래처 하나로 직접 받아 보면 그 순서를 기억해 반복합니다.")
             h.addWidget(c)
             h.addWidget(st, 1)
             h.addWidget(b)
@@ -470,9 +471,8 @@ class Main(QMainWindow):
     def refresh_sites(self) -> None:
         for k in BY_KEY:
             has = bool(self.recipes.get(k))
-            self.site_state[k].setText("순서 등록됨" if has else "순서 등록 필요")
-            self.site_state[k].setStyleSheet("" if has else f"color: {PINK_D}; font-weight: 700;")
-            self.site_btn[k].setText("다시 등록" if has else "순서 등록")
+            self.site_state[k].setText("등록한 순서로" if has else "자동")
+            self.site_btn[k].setText("자동으로" if has else "직접 등록")
 
     def sync(self) -> None:
         idle = not self.busy and self.rec is None
@@ -496,6 +496,15 @@ class Main(QMainWindow):
 
     def values(self, c: dict) -> dict:
         return recipes.values_for(c["name"], c["no"], self.year.value(), self.month.value())
+
+    def site_button(self, key: str) -> None:
+        if not self.recipes.get(key):
+            self.start_record(key)
+            return
+        if QMessageBox.question(self, "자동으로", f"{BY_KEY[key].name}에 등록한 순서를 지우고 자동으로 받을까요?") \
+                == QMessageBox.StandardButton.Yes:
+            self.recipes.put(key, [])
+            self.refresh_sites()
 
     def start_record(self, key: str) -> None:
         if self.busy or self.rec:
@@ -558,9 +567,8 @@ class Main(QMainWindow):
         cs = self.checked()
         names = [files.safe_part(c["name"]) for c in cs]
         for key in self.sites_on():
-            site, steps = BY_KEY[key], self.recipes.get(key)
-            if not steps:
-                continue
+            site, mine = BY_KEY[key], self.recipes.get(key)
+            steps = mine or AUTO[key]
             folder = Path(self.root_edit.text()) / self.ym / site.name.replace("·", "")
             for c in cs:
                 st = self.store.status(self.ym, c["no"], key)
@@ -572,7 +580,7 @@ class Main(QMainWindow):
                 if names.count(files.safe_part(name)) > 1:
                     name = f"{name}({c['no']})"         # 같은 상호가 둘 이상이면 파일 이름에 번호도
                 out.append(NoticeJob(len(out) + 1, name, site.doc, steps, self.values(c), self.ym,
-                                     folder=str(folder), site=key))
+                                     folder=str(folder), site=key, auto=not mine))
         return out, skipped
 
     def start(self) -> None:
@@ -581,12 +589,6 @@ class Main(QMainWindow):
             return
         if not self.sites_on():
             QMessageBox.information(self, "받기", "받을 공단을 체크해 주세요.")
-            return
-        need = [BY_KEY[k].name for k in self.sites_on() if not self.recipes.get(k)]
-        if need:
-            QMessageBox.information(self, "받기", f"{', '.join(need)}은(는) 아직 순서가 등록되지 않았습니다.\n"
-                                                "표에서 거래처 한 줄을 고르고 [순서 등록]을 먼저 해 주세요.\n"
-                                                "지금 받지 않을 공단은 체크를 풀어 주세요.")
             return
         jobs, skipped = self.build_jobs()
         if not jobs:
@@ -607,6 +609,8 @@ class Main(QMainWindow):
         self.sync()
         self.log.setText(f"{len(jobs)}건을 받습니다." + (f" 이미 받은 {skipped}건은 건너뜁니다." if skipped else ""))
         self.engine.known = [c["no"] for c in self.store.clients]
+        self.engine.names = [c["name"] for c in self.store.clients]
+        self.auto_failed: list[dict] = []
         self.engine.run(jobs, Path(self.root_edit.text()))
 
     def stop(self) -> None:
@@ -631,6 +635,8 @@ class Main(QMainWindow):
                 self.log.setText(f"{BY_KEY[j.site].name} · {j.client_name} — {d.get('text', '')}")
         elif kind == "item":
             self.on_item(d)
+        elif kind == "auto_fail":
+            self.auto_failed.append(d)
         elif kind == "rec_ready":
             s, c = BY_KEY[self.rec["site"]], self.rec["client"]
             self.log.setText("누른 순서가 위 목록에 쌓입니다. 로그인과 비밀번호는 기록하지 않습니다.")
@@ -662,6 +668,12 @@ class Main(QMainWindow):
             parts = " · ".join(f"{k} {n}건" for k, n in self.tally.items())
             self.log.setText(("중지했습니다. " if d.get("stopped") else "끝났습니다. ") + parts)
             QApplication.alert(self)
+            if self.auto_failed:
+                rows = "\n".join(f"· {BY_KEY[x['site']].name}: {x['detail']}" for x in self.auto_failed)
+                r = QMessageBox.question(self, "자동으로 받지 못한 공단", rows + "\n\n고치는 데 필요한 화면 정보를 진단 파일로 "
+                                         "남겼습니다. 단추와 메뉴 이름만 담고 표 내용과 숫자는 뺐습니다.\n진단 폴더를 열까요?")
+                if r == QMessageBox.StandardButton.Yes:
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(self.auto_failed[0]["path"]).parent)))
 
     def on_item(self, d: dict) -> None:
         j = self.jobs.get(d.get("id"))

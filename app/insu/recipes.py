@@ -123,6 +123,10 @@ def row_matches(text: str, needs: list[str], values: dict[str, str]) -> bool:
         if n == "client":
             if not has_client(text, values):
                 return False
+            b = values.get("사업자번호", "")          # 상호는 같은데 번호가 다른 업체 줄은 제외
+            nums = [x for x in _numbers(text) if len(x) in (10, 11) and x[0] != "0"]
+            if nums and not any(x.startswith(b) for x in nums):
+                return False
         elif n == "period":
             if not has_period(text, values):
                 return False
@@ -231,6 +235,9 @@ def resolve_step(step: dict, values: dict[str, str]) -> dict:
 def describe(s: dict) -> str:
     do = s.get("do", "")
     tail = "  → 파일 저장" if s.get("download") else ""
+    if do == "auto":
+        from .auto import NAMES
+        return NAMES.get(s.get("act"), "")
     if do == "goto":
         return f"이동  {s.get('url', '')}"
     if do == "click":
