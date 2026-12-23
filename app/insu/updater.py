@@ -92,7 +92,7 @@ def install_zip(data: bytes, app_dir: Path) -> str:
             compile(f.read_text(encoding="utf-8"), str(f), "exec")
         ico = app_dir / "app.ico"
         if ico.exists() and not (new / "app.ico").exists():
-            shutil.copy2(ico, new / "app.ico")
+            (new / "app.ico").write_bytes(ico.read_bytes())
         os.replace(app_dir, old)
         try:
             os.replace(new, app_dir)
