@@ -135,7 +135,7 @@ class NoticeEngine(AutoMixin, Engine):
         """로그인될 때까지 기다린다. 이미 열린 화면은 새로 고치지 않는다(로그인이 풀릴 수 있음). False = 중지."""
         self._open_site()
         again = False
-        while force or self._login_state() != "in":
+        while force or not (self._login_state() == "in" or self._picker_open()):
             force = False
             _drain(self._answers)
             self._emit("login", site=self._site.name, again=again)
@@ -152,7 +152,10 @@ class NoticeEngine(AutoMixin, Engine):
                 return False
             self._ensure_browser()
             self._open_site()
-            if d == "next":
+            self._pump(1500)
+            # 로그인 직후 사업장 고르는 창만 떠 있으면 '로그아웃' 글자가 없을 수 있다.
+            # 첫 화면의 로그인 단추가 그대로 있을 때만 다시 묻고, 두 번째부터는 사용자의 말을 따른다.
+            if d == "next" or again or not self._at_login() or self._picker_open():
                 break
             again = True
         self._emit("login_ok", site=self._site.name)
@@ -250,6 +253,13 @@ class NoticeEngine(AutoMixin, Engine):
         if self.auto_skip and not pause:
             return "stop" if self._stop.is_set() else "skip"
         return super()._ask(job, index, text, pause)
+
+    @staticmethod
+    def _stem(job, part: str) -> str:
+        """사업장명_2026년 12월 국민연금 고지내역"""
+        y, m = job.period_label.split("-")
+        doc = f"{part}보험 고지내역" if part in ("고용", "산재") else job.doc_label
+        return f"{B.files.safe_part(job.client_name) or '거래처'}_{y}년 {m}월 {doc}"
 
     # ---------------- 단계 ----------------
     def _do(self, step: dict, job, folder: Path) -> None:

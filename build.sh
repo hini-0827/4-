@@ -53,4 +53,4 @@ C
 echo '1 ICON "app.ico"' > app.rc
 python3 -m ziglang cc -target x86_64-windows-gnu -O2 -municode -finput-charset=UTF-8 -Wl,--subsystem,windows launch.c app.rc -o launcher.exe
 cp launcher.exe $O/4대보험고지내역.exe
-du -sh $O; cd dist; python3 -c "import shutil;shutil.make_archive('../4대보험고지내역_v1.1.0','zip','.','4대보험고지내역')"
+du -sh $O; cd dist; python3 -c "import shutil;shutil.make_archive('../4대보험고지내역_v1.2.0','zip','.','4대보험고지내역')"

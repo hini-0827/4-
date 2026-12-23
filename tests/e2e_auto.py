@@ -4,11 +4,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app")); sys.path.i
 import mock
 from dataclasses import replace
 from insu import sites, ui, clients as K, engine as E
-P = {"nps": mock.serve("npsA"), "nhis": mock.serve("nhisA"), "comwel": mock.serve("com")}
+P = {"nps": mock.serve("npsB"), "nhis": mock.serve("nhisA"), "comwel": mock.serve("com")}
 new = [replace(s, url=f"http://127.0.0.1:{P[s.key]}/", host=f"127.0.0.1:{P[s.key]}") if s.key in P else s for s in sites.SITES]
 sites.SITES[:] = new; sites.BY_KEY.update({s.key: s for s in new})
 from PySide6.QtWidgets import QApplication, QMessageBox
-app = QApplication([]); app.setStyle("Fusion"); f = app.font(); f.setFamily("Noto Sans CJK KR"); f.setPixelSize(13); app.setFont(f); app.setStyleSheet(ui.CSS)
+app = QApplication([]); app.setStyle("Fusion"); f = app.font(); f.setFamily("Noto Sans CJK KR"); f.setPixelSize(13); app.setFont(f); app.setStyleSheet(ui.css())
 msgs = []
 for n in ("warning", "information"): setattr(QMessageBox, n, staticmethod(lambda *a: msgs.append(a[2])))
 QMessageBox.question = staticmethod(lambda *a: (msgs.append(a[2]), QMessageBox.StandardButton.Yes)[1])

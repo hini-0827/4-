@@ -8,7 +8,7 @@ P = {k: mock.serve(k) for k in ("nps", "nhis")}
 new = [replace(s, url=f"http://127.0.0.1:{P[s.key]}/", host=f"127.0.0.1:{P[s.key]}") if s.key in P else s for s in sites.SITES]
 sites.SITES[:] = new; sites.BY_KEY.update({s.key: s for s in new})
 from PySide6.QtWidgets import QApplication, QMessageBox
-app = QApplication([]); app.setStyle("Fusion"); f = app.font(); f.setFamily("Noto Sans CJK KR"); f.setPixelSize(13); app.setFont(f); app.setStyleSheet(ui.CSS)
+app = QApplication([]); app.setStyle("Fusion"); f = app.font(); f.setFamily("Noto Sans CJK KR"); f.setPixelSize(13); app.setFont(f); app.setStyleSheet(ui.css())
 msgs = []
 for n in ("warning", "information"): setattr(QMessageBox, n, staticmethod(lambda *a: msgs.append(a[2])))
 QMessageBox.question = staticmethod(lambda *a: (msgs.append(a[2]), QMessageBox.StandardButton.Yes)[1])

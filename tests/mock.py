@@ -50,14 +50,28 @@ def nps_stale(h):
     return h[:a] + body + h[b:]
 
 
+NPSB = """
+const pick=()=>{let by='사업장명'; Q('mainframe.work').innerHTML=''; Q('d2').innerHTML=`<div id="mainframe.p" style="position:fixed;left:80px;top:120px;background:#fff;border:1px solid;width:600px;height:320px">
+<div>업무사업장 선택</div><div id="mainframe.p.cbo_gb" style="display:inline-block;width:120px;height:24px;border:1px solid"><input id="mainframe.p.cbo_gb.comboedit:input" readonly style="width:80px" value="사업장명"><span id="mainframe.p.cbo_gb.dropbutton">v</span></div>
+<input id="mainframe.p.edt"><div id="mainframe.p.btn" style="display:inline-block;border:1px solid">조회</div><div id=pl></div><div id=gg style="height:150px"></div><div id="mainframe.p.ok" style="display:inline-block;border:1px solid">선택</div></div>`;
+ let v='',sel=null; const inp=Q('mainframe.p.edt'); inp.onkeyup=()=>v=inp.value;
+ Q('mainframe.p.cbo_gb.dropbutton').onclick=()=>{pl.innerHTML='<div>사업장명</div><div>사업장관리번호</div>';[...pl.children].forEach(c=>c.onclick=()=>{by=c.innerText;Q('mainframe.p.cbo_gb.comboedit:input').value=by;pl.innerHTML=''})};
+ Q('mainframe.p.btn').onclick=()=>{const f=F.filter(x=>by=='사업장명'?v&&x[0].includes(v):x[1]==v);
+  gg.innerHTML=f.map((x,i)=>`<div id="mainframe.p.g.body.gridrow_${i}"><div id="mainframe.p.g.body.gridrow_${i}.cell_${i}_0">${x[1]}</div><div id="mainframe.p.g.body.gridrow_${i}.cell_${i}_1">${x[0]}</div></div>`).join('');
+  f.forEach((x,i)=>Q('mainframe.p.g.body.gridrow_'+i).onclick=()=>sel=x)};
+ Q('mainframe.p.ok').onclick=()=>{if(sel){cur=sel;Q('d2').innerHTML='';top_();Q('mainframe.top.btn_change').onclick=pick;
+  if(!Q('mainframe.work').innerHTML)Q('mainframe.work').innerHTML='<ul><li>[EDI] 12월 2차 연금보험료 결정내역 발송 예상시간 안내[11:00~] 2026-12-21</li><li>[EDI] 12월 1차 연금보험료 결정내역 안내 2026-12-17</li></ul>'}}};
+document.body.insertAdjacentHTML('beforeend','<div id=d2></div>');
+if(!sessionStorage.in) Q('top').innerHTML='사업장 관리번호 <input> <button onclick="sessionStorage.in=1;Q(\\'top\\').innerHTML=\\'\\';pick()">로그인</button>'; else pick();"""
+
 NHIS_A = """<meta charset=utf-8><body><div id=a></div><script>
 const F=%s; let cur=null;
 function draw(){a.innerHTML=sessionStorage.in?`<img alt="로그아웃" width=40 height=20><b id=h>${cur?cur[0]:'사무소'}</b> <a href="#" id=p>위임사업장 선택(업무대행)</a>
  <input title="서식검색"><div style="display:flex;gap:500px"><div><b>알림판</b> <img alt="전체보기" width=50 height=20 onclick="document.title='wrong'"></div>
  <div><b>받은문서</b> <img alt="전체보기" width=50 height=20 onclick="if(cur)window.open('/docs?no='+cur[1])"></div></div><div id=pop></div>`
  :'<img alt="공동인증서 로그인" width=40 height=20 onclick="sessionStorage.in=1;draw()">';
- if(window.p) p.onclick=()=>{pop.innerHTML='<table><tr><th>사업장</th><th>번호</th></tr>'+F.map((f,i)=>`<tr data-i=${i}><td>${f[0]}</td><td>${f[1]}</td></tr>`).join('')+'</table>';
- pop.querySelectorAll('tr[data-i]').forEach(r=>r.onclick=()=>{cur=F[+r.dataset.i];setTimeout(draw,300)})}} draw();
+ if(window.p) p.onclick=()=>{pop.innerHTML='<select id=by><option>사업장명</option><option>사업장관리번호</option></select> <input id=kw> <button id=go>조회</button><div id=ls></div>';go.onclick=()=>{ls.innerHTML='<table><tr><th>사업장</th><th>번호</th></tr>'+F.filter(f=>kw.value&&f[by.selectedIndex].includes(kw.value)).map((f,i)=>`<tr data-i=${i}><td>${f[0]}</td><td>${f[1]}</td></tr>`).join('')+'</table>';
+ pop.querySelectorAll('tr[data-i]').forEach(r=>r.onclick=()=>{cur=F.find(f=>f[1]==r.cells[1].innerText);setTimeout(draw,300)})}}} draw();
 </script>"""
 NHIS_D = """<meta charset=utf-8><body><b>%s</b><div>조회기간 <input value="2026-09-23"> ~ <input value="2026-12-23"> <button onclick="load()">조회</button> <button>문서내용보기</button></div>
 <table id=t></table><script>const no='%s';function load(){const [a,b]=[...document.querySelectorAll('input')].map(x=>x.value);
@@ -101,6 +115,9 @@ class H(http.server.BaseHTTPRequestHandler):
             body = (COM % json.dumps(FIRMS)).encode()
         elif u.path == "/n":
             body = (NHIS2 % (names[q["no"]], "".join(f'<option value={m}>{m:02d}월</option>' for m in range(1, 13)), q["no"])).encode()
+        elif self.kind == "npsB":     # 로그인 직후 사업장 고르는 창(로그아웃 글자 없음, 조회 전 빈 표, combo 조건) + 공지사항 줄
+            h = nps_stale(NPS).replace("top_();\n</script>", NPSB + "\n</script>")
+            body = (h % (json.dumps(FIRMS), json.dumps(list(NO_NOTICE)))).encode()
         elif self.kind == "npsA":
             body = (nps_stale(NPS) % (json.dumps(FIRMS), json.dumps(list(NO_NOTICE)))).encode()
         else:

@@ -9,4 +9,5 @@
 ## 개발
 
 - `app/` 프로그램, `tests/test_unit.py` 단위 점검, `tests/e2e.py` · `tests/e2e_auto.py` 모의 사이트 점검(Chrome 필요, 자료는 모두 가상)
+- **`main`에 올리면 배포됩니다.** 쓰는 프로그램이 `main`의 `app/insu/__init__.py` 버전을 보고 `app/`만 받아 바꿉니다. 점검을 마친 뒤 `APP_VERSION` · `UPDATE_NOTE`를 고쳐 올리세요. 파이썬 · 부속을 바꾸면 `RUNTIME`도 올립니다(전체 파일을 새로 받으라고 안내).
 - `bash build.sh`: Linux에서 Windows용 압축 파일 만들기

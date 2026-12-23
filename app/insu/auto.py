@@ -12,6 +12,10 @@ from pathlib import Path
 from . import js, recipes
 from .base_engine import StepError, _friendly, _frames
 
+# 공지사항 줄: "[EDI] 12월 2차 연금보험료 결정내역 발송 예상시간 안내 2026-12-21" 을 결정내역으로 보지 않게
+NOT_NOTICE = re.compile(r"안내|예상\s*시간|공지|발송|이벤트|점검")
+BY_NO = ("사업장관리번호", "사업장 관리번호", "관리번호")
+BY_NAME = ("사업장명", "사업장명칭", "사업장 명칭", "상호", "업체명", "명칭")
 KINDS = ("nexa", "tr", "role", "li")
 
 # 글자(또는 그림 설명)가 같은 것을 찾아 번호를 붙인다. near 가 있으면 그 글자에 가까운 순서로.
@@ -71,7 +75,10 @@ INPUTS_JS = r"""
     }
     if (best) lab += ' ' + best.innerText;
     e.setAttribute('data-wd-in', String(i));
-    out.push({i, label: lab.replace(/\s+/g, ' ').trim(), value: e.value});
+    const cond = !!document.querySelector && [...document.querySelectorAll('select')].filter(s => s.offsetWidth > 0 &&
+      [...s.options].some(o => /관리번호|사업장명|상호/.test(o.text)))
+      .reduce((m, s) => { const q = s.getBoundingClientRect(); return Math.min(m, Math.hypot(q.right - r.left, q.top - r.top)); }, 9999);
+    out.push({i, label: lab.replace(/\s+/g, ' ').trim(), value: e.value, near: cond});
     i++;
   }
   return out;
@@ -221,7 +228,7 @@ class AutoMixin:
         for page in self._pages_newest_first():
             for frame in _frames(page):
                 try:
-                    out += [(frame.locator(f'[data-wd-in="{r["i"]}"]').first, r["label"], r["value"])
+                    out += [(frame.locator(f'[data-wd-in="{r["i"]}"]').first, r["label"], r["value"], r["near"])
                             for r in frame.evaluate(INPUTS_JS)]
                 except Exception:  # noqa: BLE001
                     continue
@@ -248,22 +255,46 @@ class AutoMixin:
         return lambda t: recipes.row_matches(t, ["client"], job.values)
 
     def _a_open_picker(self, step, job, folder) -> None:
-        if self._rows(self._is_client_row(job)):
+        if self._until(self._picker_open, 2):
             return                                          # 로그인하자마자 고르는 창이 떠 있는 경우
         f = self._wait_look(step["texts"], self._secs(12)) or self._look(step["texts"], part=True)
         if not f:
             raise StepError(f"'{step['texts'][0]}' 단추를 찾지 못했습니다")
         self._press(f[0][0])
+        self._until(self._picker_open, 8)
+
+    def _at_login(self) -> bool:
+        """로그인 전 첫 화면: 눌러야 할 [로그인] 단추가 보이고 [로그아웃]은 없음."""
+        if self._login_state() == "in":
+            return False
+        return bool(self._look(["로그인", "공동인증서 로그인", "브라우저인증서 로그인", "인증서 로그인"]))
+
+    def _picker_open(self) -> bool:
+        """거래처(사업장)를 고르는 창이 떠 있는지: 사업장 찾는 칸이나 제목 + [조회] · [선택] 같은 단추."""
+        if self._at_login():
+            return False
+        if not self._look(["조회", "검색", "선택", "확인"]):
+            return False
+        if self._look(["업무사업장 선택", "업무사업장선택", "사업장 선택", "위탁사업장 선택", "위탁사업장 목록", "수임사업장 선택",
+                       "수임사업장 목록", "위임사업장 목록", "업무대행 사업장", "사업장 전환 선택"]) \
+                and any("서식" not in x[1] for x in self._inputs()):
+            return True
+        return any("서식" not in x[1] and (x[3] < 400 or re.search(r"관리번호|사업장\s*명|상호", x[1])) for x in self._inputs()) \
+            and not self._look(["처리기간", "조회기간", "보험년도"], part=True)
 
     def _a_client(self, step, job, folder) -> None:
         mine = self._is_client_row(job)
-        rows = self._until(lambda: self._rows(mine), 3)
+        rows = self._until(lambda: self._rows(mine), 1.5)
+        if not rows:                                       # 번호로 찾고, 안 되면 상호로
+            v = job.values
+            short = re.sub(r"\(주\)|㈜|주식회사|\(유\)|유한회사", "", v["상호"]).strip()
+            for how, text in (("no", v["관리번호"]), ("no", v["사업자번호"]), ("name", v["상호"]), ("name", short)):
+                if text and self._search(how, text):
+                    rows = self._until(lambda: self._rows(mine), 5) or self._scroll_to(mine)
+                    if rows:
+                        break
         if not rows:
-            self._search(job.values["관리번호"])
-            rows = self._until(lambda: self._rows(mine), 6)
-        if not rows:
-            self._search(job.values["사업자번호"])
-            rows = self._until(lambda: self._rows(mine), 6)
+            rows = self._scroll_to(mine)
         if not rows:
             raise StepError(f"사업장 목록에서 {job.values['관리번호']} ({job.values['상호']})을(를) 찾지 못했습니다")
         for way in ("click", "dbl", "button"):
@@ -290,24 +321,144 @@ class AutoMixin:
                 return r
             self._pump(300)
 
-    def _search(self, no: str) -> None:
-        """찾는 칸에 번호를 넣고 조회."""
-        ins = [x for x in self._inputs() if "서식" not in x[1]]
-        for word in ("관리번호", "사업자", "사업장", "검색", ""):
-            hit = next((x for x in ins if word in x[1] and not re.match(r"\d{4}\D?\d\d\D?\d\d$", x[2] or "")), None)
-            if hit:
-                break
+    def _condition(self, how: str) -> str:
+        """찾는 조건(사업장명 · 관리번호 …)을 바꾼다. 'ok' 바꿈 · 'none' 고르는 칸이 없음 · 'no' 그 조건으로 못 바꿈"""
+        words = BY_NO if how == "no" else BY_NAME
+        both = BY_NO + BY_NAME
+        norm = lambda t: re.sub(r"\s+", "", t or "")  # noqa: E731
+        for page in self._pages_newest_first():
+            for frame in _frames(page):
+                try:
+                    for sel in frame.locator("select:visible").all():
+                        opts = [norm(o) for o in sel.evaluate("(e) => [...e.options].map(o => o.text)")]
+                        if not any(any(norm(w) in o for w in both) for o in opts):
+                            continue
+                        k = next((i for i, o in enumerate(opts) if any(norm(w) in o for w in words)), None)
+                        if k is None:
+                            return "no"
+                        sel.select_option(index=k, timeout=5000)
+                        self._pump(400)
+                        return "ok"
+                except Exception:  # noqa: BLE001
+                    continue
+        # 넥사크로 고르는 칸(combo): 지금 값이 다른 조건이면 눌러 펼친 뒤 고른다
+        for page in self._pages_newest_first():
+            for frame in _frames(page):
+                try:
+                    cur = frame.evaluate(r"""() => {
+                      document.querySelectorAll('[data-wd-cbo]').forEach(e => e.removeAttribute('data-wd-cbo'));
+                      for (const e of document.querySelectorAll('[id*="cbo" i],[id*="combo" i]')) {
+                        const r = e.getBoundingClientRect();
+                        const i = e.matches('input') ? e : e.querySelector('input');
+                        const t = ((i && i.value) || e.innerText || '').replace(/\s+/g, '');
+                        if (r.width < 20 || r.height < 8 || r.height > 60 || !/^(사업장)?(관리번호|명|명칭)$|^상호$|^전체$/.test(t)) continue;
+                        const b = e.querySelector('[id*="dropbutton"]') || e;
+                        b.setAttribute('data-wd-cbo', '1');
+                        return t;
+                      } return ''; }""")
+                except Exception:  # noqa: BLE001
+                    continue
+                if not cur:
+                    continue
+                if any(norm(w) == cur for w in words):
+                    return "ok"
+                self._press(frame.locator('[data-wd-cbo="1"]').first)
+                f = self._wait_look(words, self._secs(2))
+                if not f:
+                    return "no"
+                self._press(f[0][0])
+                return "ok"
+        f = [x for w in words for x in self._look([w])]      # 동그라미(라디오)로 고르는 경우
+        for el, _p in f:
+            try:
+                if el.evaluate("""(e) => { const l = e.closest('label') || e; const p = l.previousElementSibling;
+                    const r = (l.htmlFor && document.getElementById(l.htmlFor)) || l.querySelector('input[type=radio]')
+                              || (p && p.matches('input[type=radio]') ? p : null);
+                    if (!r || r.type !== 'radio') return false; r.click(); return true; }"""):
+                    return "ok"
+            except Exception:  # noqa: BLE001
+                continue
+        return "none"
+
+    def _search(self, how: str, text: str) -> bool:
+        """찾는 조건을 맞추고 글자를 넣어 조회. 넣을 칸이 없거나 조건이 안 맞으면 False."""
+        cond = self._condition(how)
+        if cond == "no":
+            return False
+        is_date = lambda x: re.match(r"\d{4}\D?\d\d\D?\d\d$", (x[2] or "").strip())  # noqa: E731
+        ins = [x for x in self._inputs() if "서식" not in x[1] and not is_date(x)
+               and re.sub(r"\s", "", x[2] or "") not in ("관리번호", "사업장관리번호", "사업장명", "사업장명칭", "상호", "전체")]
+        if not ins:
+            return False
+        hit = min(ins, key=lambda x: x[3]) if min(x[3] for x in ins) < 400 else None
+        if hit is None:
+            words = BY_NO if how == "no" else BY_NAME
+            other = BY_NAME if how == "no" else BY_NO
+            hit = next((x for x in ins if any(w in x[1] for w in words)), None)
+            if hit is None:
+                rest = [x for x in ins if not any(w in x[1] for w in other)] if cond == "none" else ins
+                hit = next((x for w in ("검색", "사업장", "") for x in rest if w in x[1]), None)
+        if hit is None:
+            return False
+        for x in ins:                                      # 앞에서 넣은 다른 칸의 글자는 비움
+            if x is not hit and x[2] and any(w in x[1] for w in BY_NO + BY_NAME):
+                self._type_soft(x[0], "")
+        if not self._type_soft(hit[0], text):
+            return False
+        box = self._box(hit[0])
+        near = []
+        for el, _p in self._look(["조회", "검색", "찾기"]):
+            b = self._box(el)
+            if b and box:
+                near.append((abs(b[0] - box[0]) + 2 * abs(b[1] - box[1]), len(near), el))
+        if near:
+            self._press(min(near)[2])
         else:
-            return
-        self._type(hit[0], no)
+            try:
+                hit[0].press("Enter", timeout=3000)
+            except Exception:  # noqa: BLE001
+                pass
+        self._pump(600)
+        return True
+
+    def _type_soft(self, el, text: str) -> bool:
         try:
-            hit[0].press("Enter", timeout=3000)
+            self._type(el, text)
+            return True
+        except StepError:
+            return False
+
+    @staticmethod
+    def _box(el):
+        try:
+            b = el.bounding_box(timeout=1500)
+            return (b["x"] + b["width"] / 2, b["y"] + b["height"] / 2) if b else None
         except Exception:  # noqa: BLE001
-            pass
-        self._pump(500)
-        f = self._look(["조회", "검색", "찾기"])
-        if f:
-            self._press(f[0][0])
+            return None
+
+    def _scroll_to(self, ok) -> list:
+        """화면에 보이는 줄만 그리는 표(넥사크로): 표 위에서 굴려 가며 찾는다."""
+        last = None
+        for _i in range(60):
+            if self._stop.is_set():
+                break
+            rows = self._rows(ok)
+            if rows:
+                return rows
+            shown = self._rows(lambda t: any(len(n) in (10, 11) for n in recipes._numbers(t)))
+            now = [r[3] for r in shown]
+            if not shown or now == last:
+                break
+            last = now
+            frame, kind, i, _t = shown[-1]
+            try:
+                frame.evaluate(js.LIST_ROWS_JS, kind)
+                frame.locator(f'[data-wd-row="{i}"]').first.hover(timeout=2000, force=True)
+                frame.page.mouse.wheel(0, 240)
+            except Exception:  # noqa: BLE001
+                break
+            self._pump(350)
+        return []
 
     # ---------------- 고지내역 화면 ----------------
     def _a_menu(self, step, job, folder) -> None:
@@ -315,7 +466,7 @@ class AutoMixin:
 
         def there() -> bool:
             return bool(self._look(step["until"], part=True)) or bool(step.get("doc") and self._rows(
-                lambda t: recipes.any_period(t) and re.search(step["doc"], t)))
+                lambda t: recipes.any_period(t) and re.search(step["doc"], t) and not NOT_NOTICE.search(t)))
         if there():                                        # 지난 거래처 때 열린 화면은 새 거래처로 다시 연다
             before = True
         else:
@@ -340,11 +491,11 @@ class AutoMixin:
         if f:
             self._press(f[0][0])
             self._pump(700)
-        if self._until(lambda: self._rows(lambda t: recipes.has_period(t, job.values)), 3):
+        if self._until(lambda: self._rows(lambda t: recipes.has_period(t, job.values) and not NOT_NOTICE.search(t)), 3):
             return
         dates = [x for x in self._inputs() if re.fullmatch(r"\d{4}\D?\d\d\D?\d\d", (x[2] or "").strip())]
         if len(dates) >= 2:
-            for (el, _l, old), key in ((dates[0], "월초"), (dates[1], "월말")):
+            for (el, _l, old, _n), key in ((dates[0], "월초"), (dates[1], "월말")):
                 sep = re.sub(r"\d", "", old)[:1]
                 self._type(el, job.values.get(key + sep) or job.values[key])
         f = self._look(["조회", "검색"])
@@ -353,7 +504,7 @@ class AutoMixin:
 
     def _a_notice(self, step, job, folder) -> None:
         def ok(t):
-            return (recipes.has_period(t, job.values) and re.search(step["doc"], t)
+            return (recipes.has_period(t, job.values) and re.search(step["doc"], t) and not NOT_NOTICE.search(t)
                     and not (step.get("skip") and re.search(step["skip"], t)))
         rows = self._until(lambda: self._rows(ok), 8)
         if not rows:

@@ -3,17 +3,18 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from datetime import date
 from pathlib import Path
 
-from PySide6.QtCore import QLibraryInfo, QObject, Qt, QTranslator, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox, QFileDialog,
+from PySide6.QtCore import QLibraryInfo, QObject, Qt, QTimer, QTranslator, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFrame, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow,
                                QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSpinBox, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from . import APP_NAME, APP_VERSION, clients as K, files, recipes
+from . import APP_NAME, APP_VERSION, clients as K, files, recipes, updater
 from .auto import AUTO
 from .engine import NoticeEngine, NoticeJob
 from .sites import BY_KEY, SITES
@@ -21,10 +22,11 @@ from .sites import BY_KEY, SITES
 INK, SUB, LINE, BG = "#33272E", "#75646D", "#EBDDE4", "#FFFFFF"
 PINK, PINK_D, TINT = "#F7C6D9", "#B8487A", "#FDF1F6"
 COLORS = {"완료": "#7A4B8C", "확인 필요": "#A65F00", "실패": "#C0353F", "내역 없음": SUB, "진행 중": PINK_D}
-CSS = f"""
+def css(px: int = 13) -> str:
+    return f"""
 * {{ color: {INK}; }}
 QMainWindow, QDialog, QWidget#root {{ background: {BG}; }}
-QLabel#title {{ font-size: 21px; font-weight: 700; }}
+QLabel#title {{ font-size: {px + 8}px; font-weight: 700; }}
 QLabel#sub {{ color: {SUB}; }}
 QLabel#h {{ font-weight: 700; }}
 QPushButton {{ background: #FFFFFF; border: 1px solid {LINE}; border-radius: 8px; padding: 7px 13px; }}
@@ -34,9 +36,11 @@ QPushButton:disabled {{ color: #BBAEB5; background: #FAF7F8; }}
 QPushButton#go {{ background: {PINK}; border-color: {PINK}; font-weight: 700; padding: 8px 24px; }}
 QPushButton#go:hover {{ background: #F3B3CC; }}
 QPushButton#go:disabled {{ background: #F6E9EF; border-color: #F6E9EF; }}
-QLineEdit, QSpinBox, QPlainTextEdit, QListWidget {{ background: #FFFFFF; border: 1px solid {LINE}; border-radius: 8px;
+QLineEdit, QSpinBox, QComboBox, QPlainTextEdit, QListWidget {{ background: #FFFFFF; border: 1px solid {LINE}; border-radius: 8px;
   padding: 6px 8px; selection-background-color: {PINK}; selection-color: {INK}; }}
-QLineEdit, QSpinBox {{ min-height: 22px; padding: 4px 8px; }}
+QLineEdit, QSpinBox {{ min-height: {px + 9}px; padding: 4px 8px; }}
+QComboBox::drop-down {{ border: none; width: 22px; }}
+QComboBox QAbstractItemView {{ background: #FFFFFF; border: 1px solid {LINE}; selection-background-color: {TINT}; selection-color: {INK}; }}
 QTableWidget {{ background: #FFFFFF; border: 1px solid {LINE}; border-radius: 10px; gridline-color: transparent;
   selection-background-color: {TINT}; selection-color: {INK}; }}
 QTableWidget::item {{ border-bottom: 1px solid #F6EEF2; padding: 2px 6px; }}
@@ -48,6 +52,17 @@ QProgressBar {{ background: {TINT}; border: none; border-radius: 3px; }}
 QProgressBar::chunk {{ background: {PINK_D}; border-radius: 3px; }}
 """
 C_NAME, C_NO, C_SITE = 0, 1, 2
+
+
+DEFAULT_FONT = "Malgun Gothic" if sys.platform.startswith("win") else "Noto Sans CJK KR"
+
+
+def apply_font(family: str, px: int) -> None:
+    app = QApplication.instance()
+    f = QFont(family or DEFAULT_FONT)
+    f.setPixelSize(px)
+    app.setFont(f)
+    app.setStyleSheet(css(px))
 
 
 def lab(text: str, name: str = "") -> QLabel:
@@ -96,6 +111,108 @@ class AddDialog(QDialog):
         return parse_lines(self.edit.toPlainText())
 
 
+class SettingsDialog(QDialog):
+    """글꼴 · 업데이트. 글꼴은 고르는 대로 바로 보이고, 취소하면 되돌린다."""
+
+    def __init__(self, main: "Main"):
+        super().__init__(main)
+        self.main = main
+        self.before = main.font_cfg()
+        self.setWindowTitle("설정")
+        self.setMinimumWidth(460)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(22, 20, 22, 18)
+        v.setSpacing(12)
+        v.addWidget(lab("글꼴", "h"))
+        r = QHBoxLayout()
+        self.family = QComboBox()
+        fams = [f for f in QFontDatabase.families(QFontDatabase.WritingSystem.Korean)
+                if not f.startswith("@") and not QFontDatabase.isPrivateFamily(f)]
+        cur = self.before[0] or DEFAULT_FONT
+        ko = QFont(cur).family()
+        for f in fams:
+            self.family.addItem(f)
+        k = self.family.findText(cur)
+        if k < 0:                                   # 맑은 고딕 ↔ Malgun Gothic 처럼 이름이 다르게 보이는 경우
+            alias = {"Malgun Gothic": "맑은 고딕"}.get(cur, ko)
+            k = self.family.findText(alias)
+        if k < 0:
+            self.family.insertItem(0, cur)
+            k = 0
+        self.family.setCurrentIndex(k)
+        self.size_box = QSpinBox()
+        self.size_box.setRange(11, 20)
+        self.size_box.setValue(self.before[1])
+        self.size_box.setFixedWidth(64)
+        self.size_box.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.size_box.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        r.addWidget(self.family, 1)
+        r.addSpacing(6)
+        r.addWidget(lab("크기"))
+        r.addWidget(btn("−", lambda: self.size_box.stepDown(), tip="작게"))
+        r.addWidget(self.size_box)
+        r.addWidget(btn("+", lambda: self.size_box.stepUp(), tip="크게"))
+        v.addLayout(r)
+        r = QHBoxLayout()
+        r.addWidget(lab("가나다 ABC 123-45-67890-0", "sub"), 1)
+        r.addWidget(btn("기본 글꼴로", self.reset))
+        v.addLayout(r)
+        line = QFrame()
+        line.setFixedHeight(1)
+        line.setStyleSheet(f"background: {LINE};")
+        v.addWidget(line)
+        v.addWidget(lab("업데이트", "h"))
+        self.up_text = lab("", "sub")
+        self.up_text.setWordWrap(True)
+        v.addWidget(self.up_text)
+        r = QHBoxLayout()
+        self.check_b = btn("업데이트 확인", lambda: main.check_update(True))
+        self.up_b = btn("지금 업데이트", main.do_update, "go")
+        r.addWidget(self.check_b)
+        r.addWidget(self.up_b)
+        r.addStretch(1)
+        v.addLayout(r)
+        v.addSpacing(6)
+        r = QHBoxLayout()
+        r.addStretch(1)
+        r.addWidget(btn("취소", self.reject))
+        r.addWidget(btn("저장", self.accept, "go"))
+        v.addLayout(r)
+        self.family.currentTextChanged.connect(lambda _t: self.preview())
+        self.size_box.valueChanged.connect(lambda _v: self.preview())
+        self.refresh()
+
+    def value(self) -> tuple[str, int]:
+        return self.family.currentText(), self.size_box.value()
+
+    def preview(self) -> None:
+        self.main.set_font(*self.value())
+
+    def reset(self) -> None:
+        for name in (DEFAULT_FONT, "맑은 고딕"):
+            if self.family.findText(name) >= 0:
+                self.family.setCurrentText(name)
+                break
+        self.size_box.setValue(13)
+
+    def refresh(self) -> None:
+        text, can = self.main.update_state()
+        self.up_text.setText(f"지금 버전 {APP_VERSION}\n{text}")
+        self.up_b.setVisible(can)
+        self.check_b.setEnabled(not self.main.updating)
+        self.up_b.setEnabled(not self.main.updating)
+
+    def accept(self) -> None:
+        fam, px = self.value()
+        self.main.store.data["config"].update(font=fam, font_px=px)
+        self.main.store.save()
+        super().accept()
+
+    def reject(self) -> None:
+        self.main.set_font(*self.before)
+        super().reject()
+
+
 def parse_lines(text: str):
     import re
     out, bad = [], 0
@@ -126,6 +243,10 @@ class Main(QMainWindow):
         self.busy = False
         self.rec: dict | None = None
         self.loading = False
+        self.new_info: updater.Info | None = None
+        self.update_msg = ""
+        self.updating = False
+        self.settings: SettingsDialog | None = None
         self.setWindowTitle(f"{APP_NAME} {APP_VERSION}")
         self.resize(1080, 760)
         self.setMinimumSize(820, 560)
@@ -135,6 +256,20 @@ class Main(QMainWindow):
         v = QVBoxLayout(root)
         v.setContentsMargins(26, 20, 26, 18)
         v.setSpacing(12)
+
+        # ---- 새 버전 알림 ----
+        self.up_box = QFrame()
+        self.up_box.setObjectName("panel")
+        ur = QHBoxLayout(self.up_box)
+        ur.setContentsMargins(16, 8, 10, 8)
+        self.up_lb = QLabel()
+        self.up_lb.setWordWrap(True)
+        ur.addWidget(self.up_lb, 1)
+        self.up_now = btn("지금 업데이트", self.do_update, "go")
+        ur.addWidget(self.up_now)
+        ur.addWidget(btn("나중에", self.up_box.hide))
+        self.up_box.hide()
+        v.addWidget(self.up_box)
 
         head = QHBoxLayout()
         head.addWidget(lab("4대보험 고지내역 받기", "title"))
@@ -151,13 +286,15 @@ class Main(QMainWindow):
         for s in (self.year, self.month):
             s.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
             s.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            s.setFixedWidth(76)
             s.valueChanged.connect(lambda _v: self.fill_table())
         self.prev_b = btn("‹", lambda: self.move_month(-1), tip="이전 달")
         self.next_b = btn("›", lambda: self.move_month(1), tip="다음 달")
         head.addWidget(lab("고지월", "h"))
         for x in (self.prev_b, self.year, self.month, self.next_b):
             head.addWidget(x)
+        head.addSpacing(10)
+        self.set_b = btn("설정", self.open_settings)
+        head.addWidget(self.set_b)
         v.addLayout(head)
 
         # ---- 공단 ----
@@ -280,11 +417,112 @@ class Main(QMainWindow):
         self.log.setWordWrap(True)
         v.addWidget(self.log)
         QShortcut(QKeySequence.StandardKey.Delete, self.table, activated=self.delete_clients)
+        self.set_font(*self.font_cfg())
         self.refresh_sites()
         self.fill_table()
         self.sync()
+        self.up_timer = QTimer(self)                  # 켤 때 한 번, 그 뒤 3시간마다
+        self.up_timer.setInterval(3 * 3600 * 1000)
+        self.up_timer.timeout.connect(self.check_update)
         if not self.store.clients:
             self.log.setText("먼저 [엑셀에서 가져오기]나 [추가]로 거래처를 넣어 주세요.")
+
+    # ================= 설정 · 업데이트 =================
+    def font_cfg(self) -> tuple[str, int]:
+        c = self.store.data["config"]
+        try:
+            px = min(20, max(11, int(c.get("font_px", 13))))
+        except (TypeError, ValueError):
+            px = 13
+        return str(c.get("font") or DEFAULT_FONT), px
+
+    def set_font(self, family: str, px: int) -> None:
+        apply_font(family, px)
+        self.table.verticalHeader().setDefaultSectionSize(px + 23)
+        self.table.setColumnWidth(C_NO, px * 11 + 27)
+        for s in (self.year, self.month):
+            s.setFixedWidth(px * 4 + 26)
+        self.search.setMaximumWidth(px * 15 + 65)
+        self.steps.setMaximumHeight(px * 7 + 30)
+
+    def open_settings(self) -> None:
+        self.settings = SettingsDialog(self)
+        self.settings.exec()
+        self.settings = None
+
+    def update_state(self) -> tuple[str, bool]:
+        i = self.new_info
+        if self.updating:
+            return self.update_msg, False
+        if i and i.newer:
+            text = f"새 버전 {i.version}이(가) 있습니다." + (f" {i.note}" if i.note else "")
+            if i.needs_full:
+                return text + "\n이번 버전은 전체 압축 파일을 새로 받아야 합니다.", False
+            return text + (" 받는 중에는 업데이트할 수 없습니다." if self.busy or self.rec else ""), not (self.busy or self.rec)
+        return self.update_msg or "[업데이트 확인]을 누르면 새 버전이 있는지 봅니다.", False
+
+    def _in_background(self, fn, kind: str) -> None:
+        def go():
+            try:
+                self.bridge.event.emit(kind, {"value": fn()})
+            except Exception as e:  # noqa: BLE001
+                self.bridge.event.emit(kind, {"error": str(e)[:200] or e.__class__.__name__})
+        threading.Thread(target=go, daemon=True).start()
+
+    def check_update(self, asked: bool = False) -> None:
+        if self.updating:
+            return
+        self.asked = asked
+        self.update_msg = "확인하는 중…"
+        self._in_background(updater.check, "up_info")
+        if self.settings:
+            self.settings.refresh()
+
+    def on_up_info(self, d: dict) -> None:
+        if "error" in d:
+            self.update_msg = "새 버전을 확인하지 못했습니다. 인터넷 연결을 봐 주세요."
+        else:
+            self.new_info = d["value"]
+            self.update_msg = "최신 버전입니다."
+            if self.new_info.newer:
+                self.up_lb.setText(self.update_state()[0])
+                self.up_now.setVisible(not self.new_info.needs_full)
+                self.up_box.show()
+        if self.settings:
+            self.settings.refresh()
+
+    def do_update(self) -> None:
+        if self.updating or not self.new_info:
+            return
+        if self.busy or self.rec:
+            QMessageBox.information(self.settings or self, "업데이트", "고지내역을 받는 중입니다. 끝난 뒤 업데이트해 주세요.")
+            return
+        self.updating = True
+        self.update_msg = "업데이트를 받는 중…"
+        self.up_lb.setText(self.update_msg)
+        self.up_now.setEnabled(False)
+        self.go_b.setEnabled(False)
+        if self.settings:
+            self.settings.refresh()
+        self._in_background(updater.install, "up_done")
+
+    def on_up_done(self, d: dict) -> None:
+        self.updating = False
+        self.up_now.setEnabled(True)
+        self.sync()
+        if "error" in d:
+            self.update_msg = d["error"]
+            self.up_lb.setText(d["error"])
+            QMessageBox.warning(self.settings or self, "업데이트", f"업데이트하지 못했습니다.\n{d['error']}")
+            if self.settings:
+                self.settings.refresh()
+            return
+        QMessageBox.information(self.settings or self, "업데이트", f"{d['value']} 버전으로 업데이트했습니다.\n프로그램을 다시 켭니다.")
+        if self.settings:
+            self.settings.accept()
+        self.engine.shutdown(3)
+        updater.restart()
+        QApplication.quit()
 
     # ================= 표 =================
     @property
@@ -619,7 +857,11 @@ class Main(QMainWindow):
 
     # ================= 작업자 알림 =================
     def on_event(self, kind: str, d: dict) -> None:
-        if kind == "log":
+        if kind == "up_info":
+            self.on_up_info(d)
+        elif kind == "up_done":
+            self.on_up_done(d)
+        elif kind == "log":
             self.log.setText(d.get("text", ""))
         elif kind == "login":
             again = "아직 로그인된 화면이 아닙니다. " if d.get("again") else ""
@@ -716,10 +958,6 @@ def check_steps(steps: list[dict], c: dict) -> str:
 def run() -> int:
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
-    f = QFont("Malgun Gothic" if sys.platform.startswith("win") else "Noto Sans CJK KR")
-    f.setPixelSize(13)
-    app.setFont(f)
-    app.setStyleSheet(CSS)
     tr = QTranslator(app)                         # 예 · 아니요 같은 기본 단추를 한국어로
     if tr.load("qtbase_ko", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
         app.installTranslator(tr)
@@ -737,4 +975,6 @@ def run() -> int:
         w.grab().save(out)
         w.engine.shutdown(1)
         return 0
+    QTimer.singleShot(1500, w.check_update)
+    w.up_timer.start()
     return app.exec()
